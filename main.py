@@ -82,7 +82,11 @@ MAX_NETWORKS = 8
 # needs editing. Copy it once (and again after reflashing the firmware):
 #   mpremote connect COM11 cp .env :.env
 # .env lines are NAME=value, e.g.
-#   HC_KEY=sk-hc-v1-...        (key from https://ai.hackclub.com/dashboard)
+#   HCAI_KEY=sk-hc-v1-...      (key from https://ai.hackclub.com/dashboard;
+#                               the older name HC_KEY still works)
+#   HCAI_URL=, HCAI_MODEL=     (optional: other endpoint / default model)
+#   BACKUP_KEY=sk-or-v1-...    (optional backup: OpenRouter, used when Hack Club
+#   BACKUP_URL=, BACKUP_MODEL=  AI fails; leave BACKUP_KEY out to turn it off)
 #   WIFI_SSID=...              (optional starting network)
 #   WIFI_PASSWORD=...
 # Keep .env out of GitHub and don't share it.
@@ -110,7 +114,22 @@ def _load_env(path=".env"):
 
 
 _ENV = _load_env()
-HC_KEY = _ENV.get("HC_KEY", HC_KEY)
+HC_KEY = _ENV.get("HCAI_KEY") or _ENV.get("HC_KEY", HC_KEY)
+HC_URL = _ENV.get("HCAI_URL") or HC_URL
+MODEL = _ENV.get("HCAI_MODEL") or MODEL   # Settings > Model still overrides this
+# AI providers, tried in order for every question (see ai_post). A provider
+# with no key is skipped, so leaving BACKUP_KEY out turns the backup off.
+# Hack Club AI's model comes from Settings > Model; the backup's from .env.
+BACKUP = ("OpenRouter",
+          _ENV.get("BACKUP_URL") or "https://openrouter.ai/api/v1/chat/completions",
+          _ENV.get("BACKUP_KEY", ""),
+          _ENV.get("BACKUP_MODEL") or "openrouter/free")
+
+
+def providers():
+    """[(label, url, key, model or None)], keyless ones left out. None: use
+    the model asked for (Settings > Model)."""
+    return [p for p in (("Hack Club AI", HC_URL, HC_KEY, None), BACKUP) if p[2]]
 # Self-update (GI: Settings > Update). Put these in .env on the XIAO:
 #   UPDATE_URL=https://raw.githubusercontent.com/<you>/<repo>/main/xiao/main.py
 #   UPDATE_TOKEN=...     (only for a private repo: a read-only access token)
@@ -119,7 +138,7 @@ HC_KEY = _ENV.get("HC_KEY", HC_KEY)
 UPDATE_URL = _ENV.get("UPDATE_URL", "")
 UPDATE_TOKEN = _ENV.get("UPDATE_TOKEN", "")
 UPDATE_MAX = 400000   # bytes: refuse anything bigger
-VERSION = "2026.11.19a"
+VERSION = "2026.11.25a"
 WIFI_SSID = _ENV.get("WIFI_SSID", WIFI_SSID)
 WIFI_PASSWORD = _ENV.get("WIFI_PASSWORD", WIFI_PASSWORD)
 BAUD = 115200       # calculator link; matches GI.g3a
@@ -822,6 +841,42 @@ def encode_reply(text):
 REPLY_MAX = 5500
 
 
+def server_says(resp):
+    """The error message from a failed reply's body, or ''."""
+    try:
+        body = resp.text
+        body = body() if callable(body) else body
+    except Exception:
+        return ""
+    try:
+        e = json.loads(body).get("error", "")
+        if isinstance(e, dict):
+            e = e.get("message", "")
+        if isinstance(e, str) and e:
+            return e[:70]
+    except (ValueError, AttributeError):
+        pass
+    return (body or "").strip()[:70]
+
+
+class AIFail:
+    """Every provider failed: what each one said. Looks like a failed reply."""
+    status_code = 0
+
+    def __init__(self, why):
+        self.why = why
+
+    def close(self):
+        pass
+
+
+def status_text(resp):
+    """Why a reply failed, for the calculator."""
+    if isinstance(resp, AIFail):
+        return resp.why
+    return describe_status(resp.status_code)
+
+
 def describe_status(code):
     if code == 401:
         return "API key rejected (check HC_KEY in .env)" if HC_KEY else "no API key: copy .env to the XIAO"
@@ -977,9 +1032,12 @@ class PhoneLink:
         line = bytes(self.inbuf[:j])
         self.inbuf = self.inbuf[j + 1:]
         try:
-            q = json.loads(line).get("q")
+            d = json.loads(line)
+            q = d.get("q")
         except (ValueError, AttributeError):
             return None
+        if isinstance(d.get("env"), dict):     # keys from GI Link's Keys card
+            return {"env": d["env"]}
         return q if isinstance(q, str) and q.strip() else None
 
     def wait(self, secs):
@@ -1110,6 +1168,8 @@ def phone_question():
                 stage("Type your question in GI Link")
                 told = True
             q = PHONE.take_question()
+            if isinstance(q, dict):
+                return "ERR:" + save_env(q["env"])
             if q:
                 q = to_ascii(q).replace("~", "-").replace("\n", " ").strip()
                 last_route("phone")
@@ -1125,6 +1185,47 @@ def phone_question():
     except OSError:
         pass
     return "ERR:No question came from the phone. Press DOWN to try again."
+
+
+ENV_NAMES = ("HCAI_KEY", "HCAI_URL", "HCAI_MODEL", "BACKUP_KEY", "BACKUP_URL", "BACKUP_MODEL")
+
+
+def save_env(new):
+    """Set .env lines sent from GI Link (only the AI settings above) and use
+    them at once. An empty value removes the line. Values are never shown."""
+    global HC_KEY, HC_URL, MODEL, BACKUP
+    new = {k: v.strip() for k, v in new.items()
+           if k in ENV_NAMES and isinstance(v, str) and "\n" not in v and len(v) < 300}
+    if not new:
+        return "Nothing to save."
+    lines = []
+    try:
+        with open(".env") as f:
+            lines = [l.rstrip("\r\n") for l in f]
+    except OSError:
+        pass
+    names = set(new)
+    if "HCAI_KEY" in names:
+        names.add("HC_KEY")      # the old name would otherwise win on the next start
+    lines = [l for l in lines if l.split("=", 1)[0].strip() not in names]
+    lines += ["%s=%s" % (k, v) for k, v in new.items() if v]
+    with open(".env", "w") as f:
+        f.write("\n".join(lines) + "\n")
+    for k, v in new.items():
+        if v:
+            _ENV[k] = v
+        else:
+            _ENV.pop(k, None)
+    HC_KEY = _ENV.get("HCAI_KEY") or _ENV.get("HC_KEY", "")
+    HC_URL = _ENV.get("HCAI_URL") or "https://ai.hackclub.com/proxy/v1/chat/completions"
+    if "HCAI_MODEL" in new and new["HCAI_MODEL"]:
+        MODEL = new["HCAI_MODEL"]
+    BACKUP = ("OpenRouter",
+              _ENV.get("BACKUP_URL") or "https://openrouter.ai/api/v1/chat/completions",
+              _ENV.get("BACKUP_KEY", ""),
+              _ENV.get("BACKUP_MODEL") or "openrouter/free")
+    print("saved to .env:", ", ".join(sorted(new)))
+    return "Saved: %s~Backup: %s" % (", ".join(sorted(new)), "on" if BACKUP[2] else "off")
 
 
 def phone_stop():
@@ -1237,18 +1338,66 @@ def net_ready():
 
 
 def hc_post(prompt, system, max_tokens, history=(), timeout=None, model=None):
-    """POST to Hack Club AI. Returns the response object (caller closes it)."""
-    gc.collect()  # keep as much RAM free as possible for the TLS handshake
+    """Ask the AI (Hack Club AI, then the backup). Returns the response
+    object (caller closes it), or AIFail."""
     messages = []
     if system:
         messages.append({"role": "system", "content": system})
     for role, text in history:
         messages.append({"role": role, "content": text})
     messages.append({"role": "user", "content": prompt})
-    # A stalled connection must not freeze the XIAO: give up after API_TIMEOUT s.
-    return http("POST", HC_URL, {"Authorization": "Bearer " + HC_KEY},
-                json_body={"model": model or MODEL, "messages": messages, "max_tokens": max_tokens},
-                timeout=timeout or API_TIMEOUT)
+    return ai_post(messages, max_tokens, timeout or API_TIMEOUT, model)
+
+
+LAST_PROVIDER = ""   # who answered last: "Hack Club AI (model)" or the backup
+
+
+def ai_post(messages, max_tokens, timeout, model=None):
+    """Ask each provider in turn with the same messages; the first 200 reply
+    is returned (caller closes it). Any other status, or a network error,
+    moves on to the next. If all fail: AIFail naming each provider and what
+    its server said, or the network error itself when none could be reached
+    (so the callers' rejoin-and-retry still happens)."""
+    global LAST_PROVIDER
+    ps = providers()
+    if not ps:
+        return AIFail("no API key: copy .env to the XIAO")
+    t0 = time.ticks_ms()
+    fails = []
+    net = None
+    for i, (label, url, key, pm) in enumerate(ps):
+        m = pm or model or MODEL
+        # the time already spent comes off the next provider's limit, so a
+        # stalled first provider can't make GI give up waiting
+        t = timeout - time.ticks_diff(time.ticks_ms(), t0) // 1000
+        if i and t < 10:
+            fails.append("%s: no time left" % label)
+            break
+        if i:
+            stage("Trying %s" % label)
+        print("asking", label, m)
+        gc.collect()  # keep as much RAM free as possible for the TLS handshake
+        try:
+            # A stalled connection must not freeze the XIAO: give up after t s.
+            resp = http("POST", url, {"Authorization": "Bearer " + key},
+                        json_body={"model": m, "messages": messages, "max_tokens": max_tokens},
+                        timeout=max(t, 10))
+        except OSError as e:
+            print(label, "failed:", e)
+            net = net or e
+            fails.append("%s: %s" % (label, net_error(e).split("~")[0]))
+            continue
+        if resp.status_code == 200:
+            LAST_PROVIDER = "%s (%s)" % (label, m)
+            print("answered by", LAST_PROVIDER)
+            return resp
+        why = server_says(resp)
+        resp.close()
+        print(label, "failed: HTTP", resp.status_code, why)
+        fails.append("%s: HTTP %d %s" % (label, resp.status_code, why))
+    if net is not None and len(fails) == sum(1 for f in fails if "HTTP" not in f):
+        raise net
+    return AIFail("~".join(fails))
 
 
 def left(deadline):
@@ -1284,7 +1433,7 @@ def ack():
 
 def ready_to_ask():
     """'' if a question can go out now, else the reason it can't."""
-    if not HC_KEY:
+    if not providers():
         return "no API key: copy .env to the XIAO~(mpremote connect COMx cp .env :.env)"
     return net_ready()
 
@@ -1344,9 +1493,9 @@ def ask_ai(prompt, tries=3):
             stage(("Asking %s" if not attempt else "Retrying %s") % short_model())
             resp = hc_post(prompt, SYSTEM_PROMPT, 2000, HISTORY, max(10, int(left(deadline))))
             if resp.status_code != 200:
-                code = resp.status_code
+                why = status_text(resp)
                 resp.close()
-                return "error: " + describe_status(code)
+                return "error: " + why
             text, why = reply_text(resp)
             if not text:
                 return "error: " + why
@@ -1387,8 +1536,8 @@ def run_test():
             return "ERR:" + "~".join(lines + ["Phone request failed: " + str(e)[:40]])
         secs = time.ticks_diff(time.ticks_ms(), t0) / 1000
         if code == 200:
-            return "OK:" + "~".join(lines + ["Server ok, %.1fs" % secs])
-        return "ERR:" + "~".join(lines + ["Server: " + describe_status(code)])
+            return "OK:" + "~".join(lines + ["Server ok, %.1fs" % secs, LAST_PROVIDER])
+        return "ERR:" + "~".join(lines + ["Server: " + status_text(resp)])
     if not wlan.isconnected():
         return "ERR:WiFi: not connected~Check SSID and password, then use the WiFi row."
     lines = ["main.py " + VERSION]
@@ -1414,8 +1563,9 @@ def run_test():
     secs = time.ticks_diff(time.ticks_ms(), t0) / 1000
     if code == 200:
         lines.append("Server ok, %.1fs" % secs)
+        lines.append(LAST_PROVIDER)
         return "OK:" + "~".join(lines)
-    lines.append("Server: " + describe_status(code))
+    lines.append("Server: " + status_text(resp))
     return "ERR:" + "~".join(lines)
 
 
@@ -2029,7 +2179,7 @@ def make_diagram(question, image=None):
             if resp.status_code != 200:
                 code = resp.status_code
                 resp.close()
-                return "ERR:" + describe_status(code)
+                return "ERR:" + status_text(resp)
             text, why = reply_text(resp)
             if not text:
                 return "ERR:No diagram: " + why
@@ -2482,7 +2632,7 @@ def ask_snapshot(question):
                 resp.close()
                 if code in (400, 404):
                     return "error: this model can't read photos (HTTP %d)~Pick Claude or Gemini in Settings." % code
-                return "error: " + describe_status(code)
+                return "error: " + status_text(resp)
             text, why = reply_text(resp)
             if not text:
                 return "error: " + why
