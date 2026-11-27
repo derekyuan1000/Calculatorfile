@@ -123,7 +123,7 @@ MODEL = _ENV.get("HCAI_MODEL") or MODEL   # Settings > Model still overrides thi
 BACKUP = ("OpenRouter",
           _ENV.get("BACKUP_URL") or "https://openrouter.ai/api/v1/chat/completions",
           _ENV.get("BACKUP_KEY", ""),
-          _ENV.get("BACKUP_MODEL") or "openrouter/free")
+          _ENV.get("BACKUP_MODEL") or "anthropic/claude-haiku-5.5")
 
 
 def providers():
@@ -138,7 +138,7 @@ def providers():
 UPDATE_URL = _ENV.get("UPDATE_URL", "")
 UPDATE_TOKEN = _ENV.get("UPDATE_TOKEN", "")
 UPDATE_MAX = 400000   # bytes: refuse anything bigger
-VERSION = "2026.11.25a"
+VERSION = "2026.11.27a"
 WIFI_SSID = _ENV.get("WIFI_SSID", WIFI_SSID)
 WIFI_PASSWORD = _ENV.get("WIFI_PASSWORD", WIFI_PASSWORD)
 BAUD = 115200       # calculator link; matches GI.g3a
@@ -1223,7 +1223,7 @@ def save_env(new):
     BACKUP = ("OpenRouter",
               _ENV.get("BACKUP_URL") or "https://openrouter.ai/api/v1/chat/completions",
               _ENV.get("BACKUP_KEY", ""),
-              _ENV.get("BACKUP_MODEL") or "openrouter/free")
+              _ENV.get("BACKUP_MODEL") or "anthropic/claude-haiku-5.5")
     print("saved to .env:", ", ".join(sorted(new)))
     return "Saved: %s~Backup: %s" % (", ".join(sorted(new)), "on" if BACKUP[2] else "off")
 
