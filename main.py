@@ -138,7 +138,7 @@ def providers():
 UPDATE_URL = _ENV.get("UPDATE_URL", "")
 UPDATE_TOKEN = _ENV.get("UPDATE_TOKEN", "")
 UPDATE_MAX = 400000   # bytes: refuse anything bigger
-VERSION = "2026.11.27a"
+VERSION = "2026.11.27b"
 WIFI_SSID = _ENV.get("WIFI_SSID", WIFI_SSID)
 WIFI_PASSWORD = _ENV.get("WIFI_PASSWORD", WIFI_PASSWORD)
 BAUD = 115200       # calculator link; matches GI.g3a
@@ -614,9 +614,17 @@ def wake_wifi():
     return ok
 
 
+def gave_up():
+    """True once GI has sent something new: it gave up on the current
+    request (EXIT or its own timeout), so stop working on it."""
+    return bool(uart.any())
+
+
 def recover_link():
     """Between tries of a failed request: rejoin if WiFi dropped; if it is
     still up but weak, look for a closer access point."""
+    if gave_up():
+        return
     if ROUTE == "phone":
         if PHONE is not None and not PHONE.connected():
             stage("Waiting for phone")
@@ -1373,6 +1381,9 @@ def ai_post(messages, max_tokens, timeout, model=None):
         if i and t < 10:
             fails.append("%s: no time left" % label)
             break
+        if i and gave_up():
+            fails.append("%s: cancelled" % label)
+            break
         if i:
             stage("Trying %s" % label)
         print("asking", label, m)
@@ -1487,6 +1498,8 @@ def ask_ai(prompt, tries=3):
     last = ""
     for attempt in range(tries):
         if attempt:
+            if gave_up():  # GI was closed (EXIT): stop retrying
+                break
             recover_link()  # dropped or weak: rejoin / move before retrying
         t0 = time.ticks_ms()
         try:
@@ -1511,6 +1524,8 @@ def ask_ai(prompt, tries=3):
             if time.ticks_diff(time.ticks_ms(), t0) > 20000 or left(deadline) < 25:
                 break
             time.sleep(1 + attempt)
+            if gave_up():
+                break
         except MemoryError:
             gc.collect()
             return "error: out of memory~Start a new chat (F4) and try again."
@@ -2171,6 +2186,8 @@ def make_diagram(question, image=None):
     last = ""
     for attempt in range(2):
         if attempt:
+            if gave_up():  # GI was closed (EXIT): stop retrying
+                break
             recover_link()
         t0 = time.ticks_ms()
         try:
@@ -2201,6 +2218,8 @@ def make_diagram(question, image=None):
             if time.ticks_diff(time.ticks_ms(), t0) > 20000 or left(deadline) < 25:
                 break
             time.sleep(1 + attempt)
+            if gave_up():
+                break
         except MemoryError:
             gc.collect()
             return "ERR:Out of memory. Try a shorter description."
@@ -2620,6 +2639,8 @@ def ask_snapshot(question):
     last = ""
     for attempt in range(2):
         if attempt:
+            if gave_up():  # GI was closed (EXIT): stop retrying
+                break
             recover_link()
         t0 = time.ticks_ms()
         try:
@@ -2645,6 +2666,8 @@ def ask_snapshot(question):
             if time.ticks_diff(time.ticks_ms(), t0) > 20000 or left(deadline) < 25:
                 break
             time.sleep(1 + attempt)
+            if gave_up():
+                break
         except MemoryError:
             gc.collect()
             return "error: out of memory~Retake the photo (F6) and try again."
