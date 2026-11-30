@@ -138,7 +138,7 @@ def providers():
 UPDATE_URL = _ENV.get("UPDATE_URL", "")
 UPDATE_TOKEN = _ENV.get("UPDATE_TOKEN", "")
 UPDATE_MAX = 400000   # bytes: refuse anything bigger
-VERSION = "2026.11.27b"
+VERSION = "2026.11.30a"
 WIFI_SSID = _ENV.get("WIFI_SSID", WIFI_SSID)
 WIFI_PASSWORD = _ENV.get("WIFI_PASSWORD", WIFI_PASSWORD)
 BAUD = 115200       # calculator link; matches GI.g3a
@@ -1534,12 +1534,33 @@ def ask_ai(prompt, tries=3):
     return "error: " + last
 
 
+def battery():
+    """'Battery 87% (4.05 V)' from the carrier board's divider on D0 (GPIO1):
+    it feeds half the LiPo voltage. '' when there's no carrier board."""
+    try:
+        from machine import ADC
+        a = ADC(Pin(1), atten=ADC.ATTN_11DB)
+        v = sum(a.read_uv() for _ in range(8)) / 8 / 1e6 * 2
+    except Exception:
+        return ""
+    if v < 2.5:          # pin floating or reading 0: no divider fitted
+        return ""
+    pts = ((4.15, 100), (4.0, 85), (3.85, 65), (3.75, 45), (3.7, 30), (3.6, 12), (3.4, 0))
+    pct = 100 if v >= pts[0][0] else 0
+    for (v1, p1), (v0, p0) in zip(pts, pts[1:]):
+        if v0 <= v < v1:
+            pct = int(p0 + (p1 - p0) * (v - v0) / (v1 - v0))
+            break
+    return "Battery %d%% (%.2f V)%s" % (pct, v, " - charge soon" if pct < 15 else "")
+
+
 def run_test():
     """WiFi (or phone) -> DNS -> a tiny real API call. Lines joined with ~."""
     global ROUTE
     why = net_ready()
+    bat = battery()
     if ROUTE == "phone":
-        lines = ["main.py " + VERSION, "Route: phone (GI Link)"]
+        lines = ["main.py " + VERSION] + ([bat] if bat else []) + ["Route: phone (GI Link)"]
         if why:
             return "ERR:" + "~".join(lines + [why])
         t0 = time.ticks_ms()
@@ -1554,8 +1575,8 @@ def run_test():
             return "OK:" + "~".join(lines + ["Server ok, %.1fs" % secs, LAST_PROVIDER])
         return "ERR:" + "~".join(lines + ["Server: " + status_text(resp)])
     if not wlan.isconnected():
-        return "ERR:WiFi: not connected~Check SSID and password, then use the WiFi row."
-    lines = ["main.py " + VERSION]
+        return "ERR:WiFi: not connected~Check SSID and password, then use the WiFi row." + ("~" + bat if bat else "")
+    lines = ["main.py " + VERSION] + ([bat] if bat else [])
     try:
         lines.append("%s %d dBm" % (CURRENT or "WiFi ok", wlan.status("rssi")))
     except Exception:
@@ -2902,6 +2923,8 @@ def handle_line(line):
         if not up and PHONE is not None and PHONE.connected() and LINK != "wifi":
             state, name = "1", "Phone"
         return "OK:%s|%d|%s|%s" % (MODEL, len(NETWORKS), state, name)
+    if line == "GET_BATT":
+        return "OK:" + (battery() or "No battery reading")
     if line == "GET_PHONEQ":
         return phone_question()
 
