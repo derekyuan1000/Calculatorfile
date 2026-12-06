@@ -138,7 +138,7 @@ def providers():
 UPDATE_URL = _ENV.get("UPDATE_URL", "")
 UPDATE_TOKEN = _ENV.get("UPDATE_TOKEN", "")
 UPDATE_MAX = 400000   # bytes: refuse anything bigger
-VERSION = "2026.11.30a"
+VERSION = "2026.12.06a"
 WIFI_SSID = _ENV.get("WIFI_SSID", WIFI_SSID)
 WIFI_PASSWORD = _ENV.get("WIFI_PASSWORD", WIFI_PASSWORD)
 BAUD = 115200       # calculator link; matches GI.g3a
@@ -1560,7 +1560,7 @@ def run_test():
     why = net_ready()
     bat = battery()
     if ROUTE == "phone":
-        lines = ["main.py " + VERSION] + ([bat] if bat else []) + ["Route: phone (GI Link)"]
+        lines = ["main.py " + VERSION] + ([bat] if bat else []) + (PHOTO_NOTE.split("~") if PHOTO_NOTE else []) + ["Route: phone (GI Link)"]
         if why:
             return "ERR:" + "~".join(lines + [why])
         t0 = time.ticks_ms()
@@ -1576,7 +1576,7 @@ def run_test():
         return "ERR:" + "~".join(lines + ["Server: " + status_text(resp)])
     if not wlan.isconnected():
         return "ERR:WiFi: not connected~Check SSID and password, then use the WiFi row." + ("~" + bat if bat else "")
-    lines = ["main.py " + VERSION] + ([bat] if bat else [])
+    lines = ["main.py " + VERSION] + ([bat] if bat else []) + (PHOTO_NOTE.split("~") if PHOTO_NOTE else [])
     try:
         lines.append("%s %d dBm" % (CURRENT or "WiFi ok", wlan.status("rssi")))
     except Exception:
@@ -2365,6 +2365,7 @@ def _tune_sensor(cam):
 # higher = closer) and keep the sharpest of a short search. Sharpness is
 # measured on a small grid in the middle of the picture, in plain Python.
 AF_NOTE = ""
+PHOTO_NOTE = ""     # timings of the last photo, shown in Settings > Test
 FOCUS_POS = -1
 
 
@@ -2585,6 +2586,10 @@ def _take_snapshot():
             f.write(jpg)
     except OSError:
         pass
+    global PHOTO_NOTE
+    PHOTO_NOTE = "Photo: hold %.1fs, total %.1fs~Focus: %s~Flip: %s" % (
+        CAP_S, time.ticks_diff(time.ticks_ms(), t0) / 1000, (AF_NOTE or "off")[:34],
+        "camera chip" if HW_MIRRORED else ("software (slow)" if PHOTO_MIRROR else "off"))
     print("photo: %dx%d, %d KB, %.1fs (capture %.1fs)" % (w, h, len(jpg) // 1024,
                                         time.ticks_diff(time.ticks_ms(), t0) / 1000, CAP_S))
     return b"SNAP:%dx%d:" % (SNAP_W, SNAP_H) + binascii.b2a_base64(out).strip()
