@@ -138,7 +138,7 @@ def providers():
 UPDATE_URL = _ENV.get("UPDATE_URL", "")
 UPDATE_TOKEN = _ENV.get("UPDATE_TOKEN", "")
 UPDATE_MAX = 400000   # bytes: refuse anything bigger
-VERSION = "2026.12.06c"
+VERSION = "2026.12.06d"
 WIFI_SSID = _ENV.get("WIFI_SSID", WIFI_SSID)
 WIFI_PASSWORD = _ENV.get("WIFI_PASSWORD", WIFI_PASSWORD)
 BAUD = 115200       # calculator link; matches GI.g3a
@@ -1560,7 +1560,7 @@ def run_test():
     why = net_ready()
     bat = battery()
     if ROUTE == "phone":
-        lines = ["main.py " + VERSION] + ([bat] if bat else []) + (PHOTO_NOTE.split("~") if PHOTO_NOTE else []) + ["Route: phone (GI Link)"]
+        lines = ["main.py " + VERSION] + ([bat] if bat else []) + ["Route: phone (GI Link)"]
         if why:
             return "ERR:" + "~".join(lines + [why])
         t0 = time.ticks_ms()
@@ -1576,7 +1576,7 @@ def run_test():
         return "ERR:" + "~".join(lines + ["Server: " + status_text(resp)])
     if not wlan.isconnected():
         return "ERR:WiFi: not connected~Check SSID and password, then use the WiFi row." + ("~" + bat if bat else "")
-    lines = ["main.py " + VERSION] + ([bat] if bat else []) + (PHOTO_NOTE.split("~") if PHOTO_NOTE else [])
+    lines = ["main.py " + VERSION] + ([bat] if bat else [])
     try:
         lines.append("%s %d dBm" % (CURRENT or "WiFi ok", wlan.status("rssi")))
     except Exception:
@@ -2266,8 +2266,6 @@ LAST_SNAP = None          # JPEG bytes of the last photo
 SNAP_W, SNAP_H = 256, 192  # preview size, drawn 1:1 on the calculator
 PHOTO_DEFAULT = "Solve the question in this photo. Show full working."
 PHOTO_SIZES = (("XGA", 1024, 768), ("SVGA", 800, 600), ("VGA", 640, 480))
-DEBUG_PHOTOS = False      # True: show the focus result under photo answers: upload each photo (processed + raw) to catbox.moe and
-                          # show the links under the answer. Set False when done testing.
 CAM_AF = True             # autofocus: search for the sharpest lens position before each photo
 DOC_ENHANCE = True        # tell the AI it's reading a page (see DOC_PROMPT)
 DOC_PROMPT = ("This is a photo of a page, board or screen. First read ALL the text exactly, "
@@ -2365,8 +2363,7 @@ def _tune_sensor(cam):
 # higher = closer) and keep the sharpest of a short search. Sharpness is
 # measured on a small grid in the middle of the picture, in plain Python.
 AF_NOTE = ""
-HOLD_T0 = 0
-PHOTO_NOTE = ""     # timings of the last photo, shown in Settings > Test
+GOT_T = 0           # when "Got it - you can move" went out
 FOCUS_POS = -1
 
 
@@ -2522,8 +2519,6 @@ def _raw_photo():
             global HW_MIRRORED
             HW_MIRRORED = PHOTO_MIRROR and _hw_mirror()
             time.sleep_ms(120)
-            global HOLD_T0
-            HOLD_T0 = time.ticks_ms()
             if CAM_AF:
                 stage("Focusing - hold still")
                 cam.capture()         # get frames flowing
@@ -2540,6 +2535,8 @@ def _raw_photo():
                 if img is not None and len(img) >= w * h and i >= skip:
                     raw = bytearray(img)
                     stage("Got it - you can move")
+                    global GOT_T
+                    GOT_T = time.ticks_ms()
                     break
                 time.sleep_ms(100)
             if raw:
@@ -2597,8 +2594,12 @@ def _take_snapshot():
     # (otherwise text reads backwards, for you and for the AI).
     if PHOTO_MIRROR and not HW_MIRRORED:
         _mirror(raw, w, h)          # slow fallback (~20 s); normally the chip does it
-    stage("Preparing the photo")
     out = _preview4(raw, w, h)
+    # keep "Got it - you can move" on screen for at least 1.5 s
+    left = 1500 - time.ticks_diff(time.ticks_ms(), GOT_T)
+    if left > 0:
+        time.sleep_ms(left)
+    stage("Preparing the photo")
     gc.collect()
     try:
         jpg = jpeg.Encoder(width=w, height=h, pixel_format="GRAY", quality=82).encode(raw)
@@ -2612,11 +2613,6 @@ def _take_snapshot():
             f.write(jpg)
     except OSError:
         pass
-    global PHOTO_NOTE
-    PHOTO_NOTE = "Photo: start %.1fs, hold %.1fs, total %.1fs~Focus: %s~Flip: %s" % (
-        time.ticks_diff(HOLD_T0, t0) / 1000, CAP_S - time.ticks_diff(HOLD_T0, t0) / 1000,
-        time.ticks_diff(time.ticks_ms(), t0) / 1000, (AF_NOTE or "off")[:40],
-        "camera chip" if HW_MIRRORED else ("software (slow)" if PHOTO_MIRROR else "off"))
     print("photo: %dx%d, %d KB, %.1fs (capture %.1fs)" % (w, h, len(jpg) // 1024,
                                         time.ticks_diff(time.ticks_ms(), t0) / 1000, CAP_S))
     return b"SNAP:%dx%d:" % (SNAP_W, SNAP_H) + binascii.b2a_base64(out).strip()
@@ -2641,43 +2637,6 @@ def last_photo():
         except OSError:
             pass
     return LAST_SNAP
-
-
-def upload_photo(path):
-    """Debug: anonymous upload to catbox.moe; returns the https link or ''."""
-    try:
-        import urequests
-        with open(path, "rb") as f:
-            data = f.read()
-        b = "----gi" + str(time.ticks_ms())
-        head = ('--%s\r\nContent-Disposition: form-data; name="reqtype"\r\n\r\nfileupload\r\n'
-                '--%s\r\nContent-Disposition: form-data; name="fileToUpload"; filename="%s"\r\n'
-                'Content-Type: image/jpeg\r\n\r\n') % (b, b, path)
-        body = head.encode() + data + ("\r\n--%s--\r\n" % b).encode()
-        del data
-        gc.collect()
-        r = http("POST", "https://catbox.moe/user/api.php",
-                 {"Content-Type": "multipart/form-data; boundary=" + b,
-                  "User-Agent": "G-Intelligence"}, data=body, timeout=60)
-        try:
-            t = r.text.strip()
-            return t if t.startswith("https://") else ""
-        finally:
-            r.close()
-    except Exception as e:
-        print("upload failed:", e)
-        return ""
-    finally:
-        gc.collect()
-
-
-def debug_links():
-    """While testing: show the focus result under photo answers. (Photo
-    uploads are gone: the free host stopped accepting them. In phone mode
-    the GI Link app now shows the photo instead.)"""
-    if not DEBUG_PHOTOS:
-        return ""
-    return "\n\n[debug] focus: " + (AF_NOTE or "off")
 
 
 def ask_snapshot(question):
@@ -2710,7 +2669,7 @@ def ask_snapshot(question):
             text, why = reply_text(resp)
             if not text:
                 return "error: " + why
-            reply = encode_reply(text + debug_links())
+            reply = encode_reply(text)
             remember_turn("[photo] " + q, reply.replace("~", "\n"))
             return reply
         except OSError as e:
