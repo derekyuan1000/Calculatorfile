@@ -138,7 +138,7 @@ def providers():
 UPDATE_URL = _ENV.get("UPDATE_URL", "")
 UPDATE_TOKEN = _ENV.get("UPDATE_TOKEN", "")
 UPDATE_MAX = 400000   # bytes: refuse anything bigger
-VERSION = "2026.12.06a"
+VERSION = "2026.12.06b"
 WIFI_SSID = _ENV.get("WIFI_SSID", WIFI_SSID)
 WIFI_PASSWORD = _ENV.get("WIFI_PASSWORD", WIFI_PASSWORD)
 BAUD = 115200       # calculator link; matches GI.g3a
@@ -2365,6 +2365,7 @@ def _tune_sensor(cam):
 # higher = closer) and keep the sharpest of a short search. Sharpness is
 # measured on a small grid in the middle of the picture, in plain Python.
 AF_NOTE = ""
+HOLD_T0 = 0
 PHOTO_NOTE = ""     # timings of the last photo, shown in Settings > Test
 FOCUS_POS = -1
 
@@ -2500,7 +2501,9 @@ def _raw_photo():
             _tune_sensor(cam)
             global HW_MIRRORED
             HW_MIRRORED = PHOTO_MIRROR and _hw_mirror()
-            time.sleep_ms(300)
+            time.sleep_ms(120)
+            global HOLD_T0
+            HOLD_T0 = time.ticks_ms()
             if CAM_AF:
                 stage("Focusing - hold still")
                 cam.capture()         # get frames flowing
@@ -2509,9 +2512,12 @@ def _raw_photo():
             # grain so every lens position looks equally "sharp"
             _chip_sharpen()
             raw = None
+            # after focusing, frames are already flowing and exposed: one
+            # throwaway (it may predate the sharpening) is enough
+            skip = 1 if CAM_AF else 2
             for i in range(8):        # the first frames can be dark or missing
                 img = cam.capture()
-                if img is not None and len(img) >= w * h and i >= 2:
+                if img is not None and len(img) >= w * h and i >= skip:
                     raw = bytearray(img)
                     stage("Got it - you can move")
                     break
@@ -2587,8 +2593,9 @@ def _take_snapshot():
     except OSError:
         pass
     global PHOTO_NOTE
-    PHOTO_NOTE = "Photo: hold %.1fs, total %.1fs~Focus: %s~Flip: %s" % (
-        CAP_S, time.ticks_diff(time.ticks_ms(), t0) / 1000, (AF_NOTE or "off")[:34],
+    PHOTO_NOTE = "Photo: start %.1fs, hold %.1fs, total %.1fs~Focus: %s~Flip: %s" % (
+        time.ticks_diff(HOLD_T0, t0) / 1000, CAP_S - time.ticks_diff(HOLD_T0, t0) / 1000,
+        time.ticks_diff(time.ticks_ms(), t0) / 1000, (AF_NOTE or "off")[:40],
         "camera chip" if HW_MIRRORED else ("software (slow)" if PHOTO_MIRROR else "off"))
     print("photo: %dx%d, %d KB, %.1fs (capture %.1fs)" % (w, h, len(jpg) // 1024,
                                         time.ticks_diff(time.ticks_ms(), t0) / 1000, CAP_S))
