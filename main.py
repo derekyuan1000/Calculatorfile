@@ -138,7 +138,7 @@ def providers():
 UPDATE_URL = _ENV.get("UPDATE_URL", "")
 UPDATE_TOKEN = _ENV.get("UPDATE_TOKEN", "")
 UPDATE_MAX = 400000   # bytes: refuse anything bigger
-VERSION = "2026.12.06b"
+VERSION = "2026.12.06c"
 WIFI_SSID = _ENV.get("WIFI_SSID", WIFI_SSID)
 WIFI_PASSWORD = _ENV.get("WIFI_PASSWORD", WIFI_PASSWORD)
 BAUD = 115200       # calculator link; matches GI.g3a
@@ -2439,6 +2439,26 @@ def autofocus(cam, w, h):
                 time.sleep_ms(30)
                 AF_NOTE = "lens %d (same as last), %d tries, %.1fs" % (
                     last, len(scores), time.ticks_diff(time.ticks_ms(), t0) / 1000)
+                return AF_NOTE
+            # Not the sharpest any more, but one neighbour is clearly
+            # sharper: you moved a little. Climb that way in small steps
+            # instead of searching the whole range (each try is ~0.5 s).
+            if max(a, c) > 1.05 * min(a, b, c):
+                d = 40 if c > a else -40
+                pos = last + d
+                for _ in range(6):
+                    if score(pos + d) <= score(pos) or not 0 < pos + d < 1023:
+                        break
+                    pos += d
+                best = max(scores, key=lambda k: scores[k])
+                score(best - 20)
+                score(best + 20)
+                best = max(scores, key=lambda k: scores[k])
+                _lens(i2c, best)
+                time.sleep_ms(30)
+                FOCUS_POS = best
+                AF_NOTE = "lens %d (near last), %d tries, %.1fs" % (
+                    best, len(scores), time.ticks_diff(time.ticks_ms(), t0) / 1000)
                 return AF_NOTE
         for pos in ((last - 150, last, last + 150) if 0 <= last <= 1023 else
                     (0, 200, 400, 600, 800, 1000)):
